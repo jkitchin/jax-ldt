@@ -36,7 +36,8 @@ def test_names_live_in_node_model_module_only() -> None:
 
 def test_node_context_fields() -> None:
     names = [f.name for f in dataclasses.fields(NodeContext)]
-    assert names == ["X", "X_t", "y", "transform_matrix", "linear_columns", "mask", "depth", "path"]
+    assert names == ["X", "X_t", "y", "transform_matrix", "linear_columns", "mask", "depth", "path",
+                     "criterion", "ridge"]
 
 
 LIN_COLS = np.array([True, True, False])
@@ -84,6 +85,18 @@ def test_check_scores_masks_invalid() -> None:
     assert out[0, 1] == np.inf
     assert np.all(out[valid] == 0.0)
     assert np.all(scores == 0.0)  # the node model's array is not modified
+
+
+@pytest.mark.parametrize("bad", [np.nan, -np.inf])
+def test_check_scores_ignores_bad_values_where_invalid(bad) -> None:
+    # A batched solver may give NaN for an empty side; only valid entries count.
+    scores = np.zeros((2, 3))
+    scores[0, 1] = bad
+    valid = np.ones((2, 3), dtype=bool)
+    valid[0, 1] = False
+    out = _check_scores(scores, 2, 3, valid)
+    assert out[0, 1] == np.inf
+    assert np.all(out[valid] == 0.0)
 
 
 def test_check_scores_accepts_negative_finite() -> None:
@@ -325,6 +338,45 @@ def test_min_impurity_decrease_uses_node_model_losses(min_impurity_decrease, spl
     tree = grow_tree(X, y, node_model=FixedLosses(), min_impurity_decrease=min_impurity_decrease,
                      **dict(KW, max_depth=1))
     assert (tree.n_nodes == 3) is splits
+
+
+class NaNWhereInvalid(Replica):
+    def score_splits(self, ctx, thresholds, split_features, valid):
+        s = super().score_splits(ctx, thresholds, split_features, valid)
+        return np.where(valid, s, np.nan)
+
+
+def test_nan_in_invalid_entries_does_not_change_the_tree():
+    X, y = _data()
+    kw = dict(KW, min_samples_leaf=60)
+    ours = grow_tree(X, y, node_model=NaNWhereInvalid(min_samples_leaf=60), **kw)
+    assert_trees_equal(ours, grow_tree(X, y, **kw))
+
+
+class UsesContextSettings(Replica):
+    """Replica that takes criterion and ridge from the context."""
+
+    def fit(self, ctx):
+        self.criterion, self.ridge = ctx.criterion, ctx.ridge
+        return super().fit(ctx)
+
+
+def test_criterion_and_ridge_reach_the_node_model():
+    X, y = _data()
+    kw = dict(KW, criterion="rmse", ridge=5.0)
+    ours = grow_tree(X, y, node_model=UsesContextSettings(), **kw)
+    assert_trees_equal(ours, grow_tree(X, y, **kw))
+
+
+def test_node_model_requires_x64(monkeypatch):
+    def fail():
+        raise RuntimeError("jax-ldt requires JAX 64-bit mode")
+
+    monkeypatch.setattr("jax_ldt.tree_core._require_x64", fail)
+    X, y = _data()
+    with pytest.raises(RuntimeError, match="64-bit"):
+        grow_tree(X, y, node_model=Replica(), **KW)
+    grow_tree(X, y, **KW)  # the default path is not affected
 
 
 class JaxScores(Replica):

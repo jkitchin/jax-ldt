@@ -47,6 +47,11 @@ class NodeContext:
         Splits from the root to this node. ``feature`` indexes ``X_t``;
         side ``"L"`` means ``X_t[:, feature] <= threshold``, ``"R"`` means
         ``>``.
+    criterion : str
+        The ``criterion`` given to ``grow_tree``. Growth does not apply it
+        when a node model is used; the node model may use or ignore it.
+    ridge : float
+        The ``ridge`` given to ``grow_tree``; as for ``criterion``.
     """
 
     X: jax.Array
@@ -57,6 +62,8 @@ class NodeContext:
     mask: jax.Array
     depth: int
     path: tuple[tuple[int, float, str], ...]
+    criterion: str
+    ridge: float
 
 
 class NodeModel(Protocol):
@@ -95,8 +102,9 @@ class NodeModel(Protocol):
         ``thresholds``: entry ``[k, b]`` scores
         ``X_t[:, split_features[k]] <= thresholds[b, k]`` as the loss of
         the combined prediction over the node's rows, in ``fit``'s units.
-        ``inf`` rejects a candidate; entries where ``valid`` is false are
-        treated as ``inf``. NaN and ``-inf`` are not allowed.
+        ``inf`` rejects a candidate. Entries where ``valid`` is false are
+        ignored whatever their value; elsewhere NaN and ``-inf`` are not
+        allowed.
         """
         ...
 
@@ -149,9 +157,10 @@ def _check_scores(scores: ArrayLike, K: int, B: int, valid: np.ndarray) -> np.nd
             f"node_model.score_splits returned shape {s.shape}; expected (K, B) = {(K, B)} "
             "(transposed relative to thresholds)."
         )
+    # Mask first: a batched solver may well give NaN for an empty side.
+    s[~valid] = np.inf
     if np.any(np.isnan(s)):
         raise ValueError("node_model.score_splits returned NaN scores; use inf to reject.")
     if np.any(s == -np.inf):
         raise ValueError("node_model.score_splits returned -inf scores; use inf to reject.")
-    s[~valid] = np.inf
     return s

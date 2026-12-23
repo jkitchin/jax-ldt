@@ -719,7 +719,7 @@ left = np.asarray(tree.left)
 right = np.asarray(tree.right)
 
 def _clip_halfplane(poly, a, b, c):
-    """Return poly ∩ {a*x + b*y <= c} via Sutherland-Hodgman."""
+    \"\"\"Return poly ∩ {a*x + b*y <= c} via Sutherland-Hodgman.\"\"\"
     if not poly:
         return []
     out = []
@@ -741,7 +741,7 @@ def _clip_halfplane(poly, a, b, c):
     return out
 
 def _line_x_polygon(poly, a, b, c):
-    """Intersection of the line a*x + b*y = c with convex polygon poly."""
+    \"\"\"Intersection of the line a*x + b*y = c with convex polygon poly.\"\"\"
     pts = []
     n = len(poly)
     for i in range(n):
@@ -956,6 +956,296 @@ print(f"max |MILP - predict| over {len(P)} points: {max(errs):.1e}")
 ]
 
 
+# -- 08_custom_node_models -----------------------------------------------
+NB08 = [
+    ("md", """# 08 · Custom node models: robust and monotone trees
+
+By default every node is fitted by ridge least squares. `grow_tree(..., node_model=...)` replaces both the node fit and the split score with your own. This notebook builds two node models on synthetic data:
+
+1. **Robust leaves**: least absolute deviations, for data with outliers. We then optimize the tree with `discopt`.
+2. **Monotone leaves**: nonnegative slopes, for a response known to increase with its inputs.
+
+Node models work with `grow_tree`, not with the regressor classes. The optimization section requires `pip install jax-ldt[discopt,pyomo] highspy`.
+"""),
+    ("code", """import os
+import warnings
+os.environ["JAX_ENABLE_X64"] = "1"
+
+import jax
+jax.config.update("jax_enable_x64", True)
+
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+import pyomo.environ as pyo
+
+import discopt
+from jax_ldt import predict_tree
+from jax_ldt.export import embed_in_discopt_model, embed_in_pyomo_model
+from jax_ldt.tree_core import grow_tree
+"""),
+    ("md", """## A reusable base class
+
+A node model has two methods: `fit` returns a node's coefficients and loss, and `score_splits` returns a loss for every candidate split. Both must use the same loss.
+
+The base class below does the bookkeeping once for single-target problems. A candidate split is two weighted fits with 0/1 weights, so `vmap` can score all of them together. Note the shapes: `thresholds` is `(B, K)` but the scores are `(K, B)`. Subclasses only supply `solve` and `loss`.
+"""),
+    ("code", """class BatchedNodeModel:
+    \"\"\"Single-target node model. Subclasses define solve(A, y, w) and loss(r, w).\"\"\"
+
+    def __init__(self):
+        self._fit = jax.jit(self._fit_node)
+        self._score = jax.jit(self._score_candidates)
+
+    def _fit_node(self, A, y, w):
+        theta = self.solve(A, y, w)
+        return theta, self.loss(y - A @ theta, w)
+
+    def _score_candidates(self, A, y, w, X_split, thresholds):
+        def one(x, t):
+            below = x <= t
+            left = self.solve(A, y, w * below)
+            right = self.solve(A, y, w * ~below)
+            return self.loss(y - jnp.where(below, A @ left, A @ right), w)
+
+        per_feature = jax.vmap(one, in_axes=(None, 0))
+        return jax.vmap(per_feature)(X_split.T, thresholds.T)  # (K, B)
+
+    @staticmethod
+    def _design(ctx):
+        A = jnp.column_stack([jnp.ones(len(ctx.X_t)), ctx.X_t])
+        return A * jnp.asarray(ctx.linear_columns, dtype=A.dtype)
+
+    def fit(self, ctx):
+        theta, loss = self._fit(self._design(ctx), ctx.y[:, 0], ctx.mask)
+        return theta[:, None], loss
+
+    def score_splits(self, ctx, thresholds, split_features, valid):
+        X_split = ctx.X_t[:, jnp.array(split_features)]
+        s = self._score(self._design(ctx), ctx.y[:, 0], ctx.mask, X_split, thresholds)
+        return np.where(valid, np.asarray(s), np.inf)
+
+
+def weighted_mean(v, w):
+    return jnp.sum(v * w) / jnp.maximum(jnp.sum(w), 1.0)
+
+
+def rmse(tree, X, truth):
+    return float(np.sqrt(np.mean((np.asarray(predict_tree(tree, X)) - truth) ** 2)))
+"""),
+    ("md", """## 1. Robust leaves
+
+`criterion="mae"` only changes how splits are *chosen*. The leaves are still least squares, so outliers pull them away from the data. This model minimises the absolute error in the leaves too, by iteratively reweighted least squares.
+"""),
+    ("code", """class LeastAbsoluteDeviations(BatchedNodeModel):
+    def solve(self, A, y, w):
+        ridge = 1e-5 * jnp.eye(A.shape[1])
+
+        def weighted_ls(v):
+            Av = A * v[:, None]
+            return jnp.linalg.solve(Av.T @ A + ridge, Av.T @ y)
+
+        def step(theta, _):
+            return weighted_ls(w / jnp.maximum(jnp.abs(y - A @ theta), 1e-4)), None
+
+        return jax.lax.scan(step, weighted_ls(w), None, length=40)[0]
+
+    def loss(self, r, w):
+        return weighted_mean(jnp.abs(r), w)
+
+
+def f_robust(X):
+    return np.sin(3 * X[:, 0]) + X[:, 1] ** 2
+
+
+def robust_data(seed, n=800):
+    rng = np.random.default_rng(seed)
+    X = rng.uniform(-1, 1, (n, 2))
+    clean = f_robust(X) + 0.05 * rng.standard_normal(n)
+    outlier = rng.random(n) < 0.1              # 10% of rows read too high
+    return X, clean, clean + outlier * rng.exponential(5.0, n)
+
+
+kw = dict(max_depth=3, max_bins=8, min_samples_leaf=25)
+lad = LeastAbsoluteDeviations()
+X_test = np.random.default_rng(100).uniform(-1, 1, (5000, 2))
+truth = f_robust(X_test)
+
+results = {k: [] for k in ("default", "default, outliers dropped, refit", "robust node model",
+                           "default, outlier-free data")}
+for seed in range(6):
+    X, clean, y = robust_data(seed)
+    default = grow_tree(X, y, **kw)
+    res = np.abs(y - np.asarray(predict_tree(default, X)))
+    keep = res < 3 * 1.4826 * np.median(res)   # the usual 3-MAD rule
+    trees = (default, grow_tree(X[keep], y[keep], **kw), grow_tree(X, y, node_model=lad, **kw),
+             grow_tree(X, clean, **kw))
+    for name, t in zip(results, trees):
+        results[name].append(rmse(t, X_test, truth))
+
+print("RMSE to the true function, 6 random datasets")
+for name, v in results.items():
+    print(f"  {name:34s} {np.mean(v):.3f} +/- {np.std(v):.3f}")
+"""),
+    ("md", """The robust tree is close to a tree fitted without any outliers. Dropping outliers and refitting helps, but it relies on residuals from a fit the outliers have already distorted.
+"""),
+    ("code", """X, clean, y = robust_data(0)
+default, robust = grow_tree(X, y, **kw), grow_tree(X, y, node_model=lad, **kw)
+g = np.linspace(-1, 1, 400)
+line = np.column_stack([g, np.zeros_like(g)])
+near = np.abs(X[:, 1]) < 0.25
+
+fig, ax = plt.subplots(figsize=(6.5, 4))
+ax.plot(X[near, 0], y[near], ".", color="0.7", label="data with |x1| < 0.25")
+ax.plot(g, f_robust(line), "k--", lw=1.5, label="truth")
+ax.plot(g, predict_tree(default, line), color="C1", lw=2, label="default")
+ax.plot(g, predict_tree(robust, line), color="C0", lw=2, label="robust node model")
+ax.set(xlabel="x0  (x1 = 0)", ylabel="y", ylim=(-2, 5), title="Outliers pull the default leaves up")
+ax.legend(fontsize=8)
+plt.tight_layout()
+"""),
+    ("md", """## Optimize the robust tree with discopt
+
+Outliers matter even more in optimization, because the solver seeks out the spikes they create. The result of `grow_tree` is an ordinary `Tree`, so `embed_in_discopt_model` works unchanged. We maximise each surrogate over the box and evaluate the *true* function at the point discopt returns. The best possible value is 2.
+"""),
+    ("code", """# The adapter's helper variables have no declared bounds, which discopt warns about.
+warnings.filterwarnings("ignore", message="Variables with very large or infinite", category=UserWarning)
+
+
+def maximize_tree(tree, fixed=None):
+    m = discopt.Model("surrogate")
+    x = m.continuous("x", shape=(2,), lb=-1.0, ub=1.0)
+    y_hat = m.continuous("y_hat", lb=-50.0, ub=50.0)
+    m.subject_to(y_hat == embed_in_discopt_model(tree, m, x)[0])
+    if fixed is not None:
+        for i in range(2):
+            m.subject_to(x[i] == float(fixed[i]))
+    m.maximize(y_hat)
+    result = m.solve()
+    assert result.status == "optimal", result.status
+    return np.asarray(result.x["x"]), float(result.x["y_hat"])
+
+
+optima = {"default": [], "default, outliers dropped, refit": [], "robust node model": []}
+for seed in range(6):
+    X, clean, y = robust_data(seed)
+    default = grow_tree(X, y, **kw)
+    res = np.abs(y - np.asarray(predict_tree(default, X)))
+    keep = res < 3 * 1.4826 * np.median(res)
+    trees = (default, grow_tree(X[keep], y[keep], **kw), grow_tree(X, y, node_model=lad, **kw))
+    for name, t in zip(optima, trees):
+        x_opt, y_hat = maximize_tree(t)
+        optima[name].append((y_hat, f_robust(x_opt[None])[0]))
+
+print("At the surrogate's maximum      predicted   true mean   true worst   (6 random datasets)")
+for name, v in optima.items():
+    v = np.array(v)
+    print(f"{name:32s} {v[:, 0].mean():8.2f} {v[:, 1].mean():11.2f} {v[:, 1].min():12.2f}")
+
+# Exactness check: pin x and compare discopt with predict_tree (t is the last robust tree).
+pts = np.random.default_rng(1).uniform(-0.98, 0.98, (5, 2))
+errs = [abs(maximize_tree(t, p)[1] - float(predict_tree(t, p[None])[0])) for p in pts]
+print(f"max |discopt - predict_tree| over {len(pts)} points: {max(errs):.1e}")
+"""),
+    ("md", """The default tree promises values the true function cannot reach, and its optimum can be a poor operating point. The robust tree's optimum is close to the true one. It is still the *surrogate's* optimum, so check it against the real process.
+
+### The same problem in Pyomo
+
+`embed_in_pyomo_model` builds the same kind of big-M formulation, solved here with HiGHS. Both routes should find the same optimum.
+"""),
+    ("code", """def maximize_tree_pyomo(tree):
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var(range(2), bounds=(-1, 1))
+    y_hat = embed_in_pyomo_model(tree, m, m.x)[0]
+    m.obj = pyo.Objective(expr=y_hat, sense=pyo.maximize)
+    result = pyo.SolverFactory("appsi_highs").solve(m)
+    assert result.solver.termination_condition == "optimal"
+    return np.array([pyo.value(m.x[i]) for i in range(2)]), pyo.value(y_hat)
+
+
+print("dataset   discopt     Pyomo   |difference|   discopt x            Pyomo x")
+for seed in range(6):
+    X, _, y = robust_data(seed)
+    t = grow_tree(X, y, node_model=lad, **kw)
+    (x_d, y_d), (x_p, y_p) = maximize_tree(t), maximize_tree_pyomo(t)
+    print(f"{seed:7d} {y_d:9.5f} {y_p:9.5f} {abs(y_d - y_p):14.1e}   {str(x_d.round(4)):20s} {x_p.round(4)}")
+"""),
+    ("md", """## 2. Monotone leaves
+
+Conversion in a plug-flow reactor with a first-order irreversible reaction rises with temperature and with residence time. With few, noisy measurements, a default tree can fit leaves that slope the wrong way. This model constrains every slope to be nonnegative, using coordinate descent on the normal equations.
+
+Both inputs are scaled to [0, 1]: temperature spans 500 to 650 K and residence time 0.1 to 2.1 (in units of 1/k at 600 K).
+"""),
+    ("code", """class Monotone(BatchedNodeModel):
+    def solve(self, A, y, w):
+        X = A[:, 1:]                           # centring removes the intercept
+        n = jnp.maximum(jnp.sum(w), 1.0)
+        x_mean, y_mean = w @ X / n, w @ y / n
+        Xc = X - x_mean
+        G = (Xc * w[:, None]).T @ Xc + 1e-5 * jnp.eye(X.shape[1])
+        v = Xc.T @ (w * (y - y_mean))
+
+        def sweep(b, _):
+            for j in range(X.shape[1]):
+                b = b.at[j].set(jnp.maximum(0.0, b[j] + (v[j] - G[j] @ b) / G[j, j]))
+            return b, None
+
+        b = jax.lax.scan(sweep, jnp.zeros(X.shape[1]), None, length=60)[0]
+        return jnp.concatenate([jnp.array([y_mean - x_mean @ b]), b])
+
+    def loss(self, r, w):
+        return weighted_mean(jnp.abs(r), w)
+
+
+def conversion(X):
+    T, tau = 500 + 150 * X[:, 0], 0.1 + 2 * X[:, 1]
+    return 1 - np.exp(-tau * np.exp(-9000 * (1 / T - 1 / 600)))
+
+
+def reactor_data(seed, n=150):
+    rng = np.random.default_rng(seed)
+    X = rng.uniform(0, 1, (n, 2))
+    return X, conversion(X) + 0.08 * rng.standard_normal(n)
+
+
+kw_r = dict(max_depth=3, max_bins=8, min_samples_leaf=10)
+mono = Monotone()
+rng = np.random.default_rng(200)
+P = rng.uniform(0, 1, (5000, 2))
+P_up = P.copy()                                # the same points, one input raised by up to 0.1
+rows, cols = np.arange(len(P)), rng.integers(0, 2, len(P))
+P_up[rows, cols] = np.minimum(1.0, P_up[rows, cols] + 0.1)
+
+
+def wrong_sign(tree):
+    slopes = np.asarray(tree.leaf_params)[np.asarray(tree.is_leaf)][:, 1:, 0]
+    return np.mean((slopes < 0).any(axis=1))
+
+
+def wrong_step(tree):
+    return np.mean(np.asarray(predict_tree(tree, P_up)) < np.asarray(predict_tree(tree, P)) - 1e-9)
+
+
+print(f"{'6 random datasets':20s} {'RMSE':>14s} {'wrong-sign leaves':>18s} {'wrong-way steps':>16s}")
+for name, model in (("default", None), ("monotone", mono)):
+    trees = [grow_tree(*reactor_data(s), node_model=model, **kw_r) for s in range(6)]
+    e = [rmse(t, P, conversion(P)) for t in trees]
+    print(f"{name:20s} {np.mean(e):.3f} +/- {np.std(e):.3f} {np.mean([wrong_sign(t) for t in trees]):18.1%} "
+          f"{np.mean([wrong_step(t) for t in trees]):16.1%}")
+"""),
+    ("md", """No monotone leaf has a wrong-sign slope, while accuracy is about the same. The gain is physical consistency rather than a better fit.
+
+**The tree is not globally monotone.** Leaves are fitted independently, so the prediction can still step *down* where it crosses a split. Those are the remaining wrong-way steps. Slope constraints did not improve optima in our tests for this reason: the solver tends to sit on those jumps.
+
+## Notes
+
+* **When a node model is not worth it.** Try the simple fix first. For a 90% quantile, for example, shifting each leaf of a default tree by its own residual quantile did as well as a quantile node model when we tried it.
+* **Uncertainty.** `QuadraticUQ` and `LinearPropagationUQ` are derived for least-squares leaves; do not assume they hold for other fits.
+* `grow_tree` does not apply `criterion` and `ridge` when a node model is given. It passes them on as `ctx.criterion` and `ctx.ridge`; the models here ignore them.
+"""),
+]
+
+
 def _write_and_register(stem: str, cells: list[tuple[str, str]]) -> Path:
     nb = make_nb(cells)
     path = HERE / f"{stem}.ipynb"
@@ -973,6 +1263,7 @@ def main() -> list[Path]:
     out.append(_write_and_register("05_onnx_export", NB05))
     out.append(_write_and_register("06_steam_tables", NB06))
     out.append(_write_and_register("07_pyomo_embedding", NB07))
+    out.append(_write_and_register("08_custom_node_models", NB08))
     return out
 
 

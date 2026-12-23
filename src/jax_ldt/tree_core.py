@@ -61,6 +61,7 @@ import jax.scipy.linalg as jsl
 import numpy as np
 
 from jax_ldt._types import LeafUQ, Tree
+from jax_ldt._validation import _require_x64
 from jax_ldt.linear_regression import add_bias
 from jax_ldt.node_model import NodeContext, NodeModel, _check_fit_output, _check_scores
 
@@ -552,8 +553,15 @@ def grow_tree(
         See :class:`LinearTreeRegressor` for semantics.
     node_model : NodeModel, optional
         Custom node fit and split scoring; see :mod:`jax_ldt.node_model`.
-        ``None`` uses ridge least squares and the split kernel.
+        ``None`` uses ridge least squares and the split kernel. With a
+        node model, ``criterion`` and ``ridge`` have no effect on growth
+        by themselves: they are passed on in the ``NodeContext`` for the
+        node model to use or ignore. Requires JAX 64-bit mode.
     """
+    if node_model is not None:
+        # Node models must return float64 params, impossible without x64.
+        _require_x64()
+
     # Force float64 at the boundary so a user passing float32 doesn't
     # silently downgrade the whole pipeline when JAX_ENABLE_X64=1. When
     # x64 is disabled JAX transparently demotes this back to float32.
@@ -646,6 +654,7 @@ def grow_tree(
     base_ctx = NodeContext(
         X=X, X_t=X_t, y=y, transform_matrix=transform_matrix,
         linear_columns=lin_cols_ro, mask=root_mask, depth=0, path=(),
+        criterion=criterion, ridge=float(ridge),
     )
 
     def _leaf_stats(
