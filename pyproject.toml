@@ -7,7 +7,7 @@ name = "jax-ldt"
 version = "0.0.1"
 description = "Pure-JAX linear and hyperplane decision trees for piecewise-linear surrogate modeling"
 readme = "README.md"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.12,<3.14"
 authors = [{ name = "John Kitchin", email = "jkitchin@andrew.cmu.edu" }]
 license = "MIT"
 license-files = ["LICENSE"]
@@ -26,8 +26,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
@@ -99,7 +97,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
