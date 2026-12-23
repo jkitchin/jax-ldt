@@ -110,6 +110,38 @@ and are bit-identical to an unchunked evaluation.
 See [Benchmarks → Cost model](benchmarks.md#cost-model) for what this
 means in wall-clock terms.
 
+## Custom node models
+
+`tree_core.grow_tree` accepts a `node_model` that replaces both the node
+fit and the split score, for example to fit robust or sign-constrained
+leaves. It is a low-level, experimental interface; the regressor classes
+always use the built-in behaviour. A node model has two methods:
+
+```python
+class MyNodeModel:
+    def fit(self, ctx):
+        # ctx.X_t, ctx.y, ctx.mask, ctx.path, ctx.criterion, ctx.ridge, ...
+        return params, loss        # (n_aug, T) float64, scalar
+
+    def score_splits(self, ctx, thresholds, split_features, valid):
+        return scores              # (K, B): one loss per candidate
+
+tree = grow_tree(X, y, node_model=MyNodeModel())
+```
+
+- **Shapes.** `thresholds` is `(B, K)`, but `scores` and `valid` are
+  `(K, B)`: `scores[k, b]` is for
+  `X_t[:, split_features[k]] <= thresholds[b, k]`.
+- **Same loss in both methods.** `min_impurity_decrease` compares them.
+- **Rejecting candidates.** Return `inf`. Entries where `valid` is false
+  are ignored, so NaN is harmless there; elsewhere it raises.
+- **`criterion` and `ridge`** only reach the node model through `ctx`;
+  growth does not apply them.
+- **Uncertainty.** `QuadraticUQ` and `LinearPropagationUQ` are derived
+  for least-squares leaves and may not hold for other fits.
+
+See `examples/08_custom_node_models.ipynb` for worked examples.
+
 ## Why ridge regression?
 
 We solve `(XᵀWX + ridge·I) β = XᵀWy` because:

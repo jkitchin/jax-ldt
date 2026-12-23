@@ -40,7 +40,7 @@ adapter is also available:
 from jax_ldt.export import to_discopt_decision_tree
 
 dt = to_discopt_decision_tree(model)   # raises if model has linear leaves
-# Use with discopt.nn.tree.TreeFormulation (see discopt docs).
+# Use with discopt.ml.TreeFormulation (see discopt docs).
 ```
 
 ## Use discopt for batch DoE

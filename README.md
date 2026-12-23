@@ -296,7 +296,7 @@ regressions.
 
 ## Examples
 
-The `examples/` directory contains seven executed notebooks:
+The `examples/` directory contains eight executed notebooks:
 
 | notebook | covers |
 |---|---|
@@ -307,6 +307,7 @@ The `examples/` directory contains seven executed notebooks:
 | `05_onnx_export.ipynb` | ONNX round-trip to 1e-9 |
 | `06_steam_tables.ipynb` | active-learning PHT surrogate against IAPWS-97 |
 | `07_pyomo_embedding.ipynb` | Pyomo MILP over a hyperplane tree, with side constraints |
+| `08_custom_node_models.ipynb` | robust and monotone leaves via `grow_tree(node_model=...)`, optimized with discopt and Pyomo |
 
 See [docs/](docs/) for the full guide: algorithm details, uncertainty
 quantification, active-learning loop, and MIP export.

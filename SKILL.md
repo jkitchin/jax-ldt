@@ -345,7 +345,7 @@ Practical rules of thumb:
 
 ## Examples (executed notebooks)
 
-The `examples/` directory contains five end-to-end notebooks executed
+The `examples/` directory contains eight end-to-end notebooks executed
 in place — open them to see plots and outputs:
 
 | notebook | covers |
@@ -357,6 +357,7 @@ in place — open them to see plots and outputs:
 | `05_onnx_export.ipynb` | round-trip via onnxruntime to 1e-9 |
 | `06_steam_tables.ipynb` | active-learning loop trains a PHT (P, h → T) surrogate against IAPWS-97; reproduces the paper's Figure 9 phase-diagram comparison |
 | `07_pyomo_embedding.ipynb` | Pyomo MILP (HiGHS) minimising a tree, with side constraints |
+| `08_custom_node_models.ipynb` | robust and monotone leaves via `grow_tree(node_model=...)`, optimized with discopt and Pyomo |
 
 The steam-table notebook needs the optional `[steam]` extra
 (`pip install -e ".[steam,onnx]"`) which adds the `iapws` package.
