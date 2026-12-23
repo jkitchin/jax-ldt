@@ -29,6 +29,30 @@ def _solve(m):
     return pyo.value(m.obj)
 
 
+def _selected_leaf(tree, block, x):
+    """Value at `x` of the leaf the MILP selected, and how far `x` lies
+    outside that leaf's region (0 if inside)."""
+    leaf_ids = np.where(np.asarray(tree.is_leaf))[0]
+    chosen = [k for k in range(len(leaf_ids)) if pyo.value(block.z[k]) > 0.5]
+    assert len(chosen) == 1
+    leaf = int(leaf_ids[chosen[0]])
+    xt = x @ np.asarray(tree.transform_matrix)
+
+    def path_violation(node):
+        """Largest split violation on the path to `leaf`; None if not below."""
+        if bool(tree.is_leaf[node]):
+            return 0.0 if node == leaf else None
+        gap = float(xt[int(tree.feature[node])]) - float(tree.threshold[node])
+        for child, violation in ((tree.left[node], gap), (tree.right[node], -gap)):
+            below = path_violation(int(child))
+            if below is not None:
+                return max(below, violation)
+        return None
+
+    params = np.asarray(tree.leaf_params)[leaf, :, 0]
+    return float(params[0] + params[1:] @ xt), path_violation(0)
+
+
 def _fit(kind, X, y):
     if kind == "LMDT":
         return LinearTreeRegressor(max_depth=3, max_bins=6, min_samples_leaf=15).fit(X, y)
@@ -74,9 +98,13 @@ def test_minimize_matches_dense_grid(rng, kind) -> None:
     G = np.stack(np.meshgrid(g, g), axis=-1).reshape(-1, 2)
     grid_min = float(np.min(np.asarray(model.predict(G))))
     assert mip_min <= grid_min + 1e-6
-    # And the reported optimum is attained: predict at x* agrees.
-    x_star = np.array([[pyo.value(m.x[0]), pyo.value(m.x[1])]])
-    assert abs(float(np.asarray(model.predict(x_star))[0]) - mip_min) < 1e-4
+    # And the optimum is attained by the leaf the MILP selected. Don't use
+    # predict(x*): optima often lie on a split, where round-off in x* can
+    # send predict to the neighbouring leaf.
+    x_star = np.array([pyo.value(m.x[0]), pyo.value(m.x[1])])
+    value, violation = _selected_leaf(model.tree_, m.tree, x_star)
+    assert violation < 1e-5, "x* is outside the selected leaf"
+    assert abs(value - mip_min) < 1e-4
 
 
 @pytest.mark.pyomo
