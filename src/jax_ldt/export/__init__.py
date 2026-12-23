@@ -18,7 +18,7 @@ __all__.append("to_onnx")
 
 
 def to_discopt_decision_tree(*args, **kwargs):
-    """Lazy proxy: convert a constant-leaf tree to `discopt.nn.tree.DecisionTree`."""
+    """Lazy proxy: convert a constant-leaf tree to `discopt.ml.tree.DecisionTree`."""
     from jax_ldt.export.discopt_adapter import to_discopt_decision_tree as _impl
 
     return _impl(*args, **kwargs)

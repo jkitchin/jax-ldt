@@ -52,13 +52,20 @@ def _check_discopt():
 
 
 def to_discopt_decision_tree(model_or_tree):
-    """Convert a *constant-leaf* tree to `discopt.nn.tree.DecisionTree`.
+    """Convert a *constant-leaf* tree to `discopt.ml.tree.DecisionTree`.
 
     Raises if the tree has any non-trivial leaf regression coefficients
     (i.e., a true LMDT/HT). For those, use `embed_in_discopt_model`.
     """
-    discopt = _check_discopt()
-    from discopt.nn.tree import DecisionTree
+    _check_discopt()
+    try:
+        from discopt.ml.tree import DecisionTree
+    except ModuleNotFoundError as exc:
+        # Only fall back when the module is absent, not when it fails to load.
+        if exc.name not in ("discopt.ml", "discopt.ml.tree"):
+            raise
+        # Older discopt releases, before discopt.nn was renamed discopt.ml.
+        from discopt.nn.tree import DecisionTree
 
     if isinstance(model_or_tree, Tree):
         tree = model_or_tree
@@ -90,7 +97,7 @@ def to_discopt_decision_tree(model_or_tree):
     if np.any(weights_nonzero & is_leaf):
         raise ValueError(
             "Tree has non-trivial leaf regressions (LMDT / HT). "
-            "discopt.nn.tree.DecisionTree only supports constant-leaf trees. "
+            "discopt.ml.tree.DecisionTree only supports constant-leaf trees. "
             "Use `embed_in_discopt_model(model, m, x)` for a full hybrid embedding."
         )
 

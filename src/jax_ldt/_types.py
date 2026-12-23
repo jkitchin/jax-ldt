@@ -2,7 +2,7 @@
 
 The `Tree` dataclass uses parallel arrays (one entry per node) to encode
 the trained tree topology + per-leaf linear models. This layout is
-JIT/vmap-friendly and matches `discopt.nn.tree.DecisionTree`, so the
+JIT/vmap-friendly and matches `discopt.ml.tree.DecisionTree`, so the
 discopt adapter is one cheap copy.
 
 Per-node convention:
